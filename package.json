@@ -1,0 +1,34 @@
+{
+  "name": "missioncontrol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "node -e \"const fs=require('fs');if(fs.existsSync('.env.example')&&!fs.existsSync('.env')){fs.copyFileSync('.env.example','.env');console.log('[postinstall] created .env from .env.example')}\"",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json && node -e \"require('fs').cpSync('public','dist/public',{recursive:true})\"",
+    "start": "node dist/index.js",
+    "migrate": "node dist/migrate.js",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@awesomate/sdk": "0.84.8",
+    "@hono/node-server": "^1.13.2",
+    "dotenv": "^16.4.7",
+    "hono": "^4.6.3",
+    "pg": "^8.13.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@types/node": "^22.7.4",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.1",
+    "typescript": "^5.6.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
