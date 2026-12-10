@@ -3,6 +3,9 @@
 const main = document.getElementById('main');
 const who = document.getElementById('who');
 const STORE = 'mc_page';
+// The dashboard (/mission-control/, the same page Tenzin uses: mission-control docs/HUB-PORT.md) signs in
+// with this same page token, which it reads where journal's sign-in keeps its own (2026-12-10).
+const DASH = 'auth_access_token';
 
 /** el('div', {class: 'x', onclick: fn}, 'text', child, ...): elements with text children only. */
 function el(tag, attrs, ...kids) {
@@ -19,8 +22,8 @@ function el(tag, attrs, ...kids) {
 const show = (...nodes) => main.replaceChildren(...nodes.flat().filter((n) => n != null && n !== false));
 const token = {
   get() { try { return localStorage.getItem(STORE); } catch { return null; } },
-  set(v) { try { localStorage.setItem(STORE, v); } catch { /* private window: works until the tab closes */ } memory = v; },
-  clear() { try { localStorage.removeItem(STORE); } catch { /* nothing kept */ } memory = null; },
+  set(v) { try { localStorage.setItem(STORE, v); localStorage.setItem(DASH, v); } catch { /* private window: works until the tab closes */ } memory = v; },
+  clear() { try { localStorage.removeItem(STORE); localStorage.removeItem(DASH); localStorage.removeItem('auth_refresh_token'); } catch { /* nothing kept */ } memory = null; },
 };
 let memory = null;
 
@@ -313,6 +316,7 @@ async function load() {
   const sum = (k) => Math.round(d.projects.reduce((s, p) => s + (p[k] || 0), 0) * 10) / 10;
   show(
     el('h1', {}, d.name + '’s projects'),
+    el('p', {}, el('a', { href: '/mission-control/', class: 'dash-link' }, 'Open Mission Control →')),
     el('p', { class: 'muted' }, d.lastPush ? 'Last sent ' + ago(d.lastPush, d.now) + '.' : 'Nothing sent yet.'),
     liveBox,
     needsYou(d.messages, load),
@@ -359,6 +363,7 @@ if (location.pathname === '/join') {
   if (code) joinView(code); else privateView('This invite link is incomplete.');
 } else {
   const v = hash.get('v');
-  if (v) { token.set(v); history.replaceState(null, '', '/'); }
-  if (memory || token.get()) load(); else privateView();
+  // A fresh page link (mc open) opens the dashboard; this page stays for laptop keys and signing out.
+  if (v) { token.set(v); location.replace('/mission-control/'); }
+  else if (memory || token.get()) { token.set(memory || token.get()); load(); } else privateView();
 }

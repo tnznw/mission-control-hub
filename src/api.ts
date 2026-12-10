@@ -8,8 +8,29 @@ import { Hono, type Context, type Next } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { Frontmatter } from './shared/format.js';
+import { costOf, type UsageRow } from './shared/cost.js';
+import { addDays, dueBetween, todayLocal } from './shared/due.js';
+import { computeFlags, dailyHours, dayStretches, momentumReport, recentSessions, timeDetail, timeReport } from './shared/reports.js';
 import * as store from './store.js';
 import type { Db, Person, TokenKind } from './store.js';
+
+/** The parts of Tenzin's own setup this hub has not got (yet), for the dashboard to leave out:
+ *  reminder emails (tick), the calendar, connected apps (grants), the graph, summaries read aloud,
+ *  tasks done or dropped from the page, question boxes answered from it, Claude limits, workers,
+ *  away mode and time logged by hand. */
+const HUB_HAS = { tick: false, calendar: false, grants: false, graph: false, summaries: false, tasks: false, answers: false, limits: false, workers: false, away: false, manual: false };
+
+/** A waiting session's prompt cache as the dashboard shows it: when it closes, and what the next
+ *  message costs at API prices while it is warm and once it has gone cold (journal's cacheView). */
+function cacheView(c?: { at: number; ttl: number; tokens: number; model: string }) {
+  if (!c) return undefined;
+  const row = (o: Partial<UsageRow>): UsageRow => ({ id: '', session: '', project: '', model: c.model, ts: 0, input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, webSearch: 0, fast: false, ...o });
+  return {
+    expires: c.at + c.ttl, ttl: c.ttl, tokens: c.tokens,
+    warmUsd: costOf(row({ cacheRead: c.tokens })),
+    coldUsd: costOf(row(c.ttl >= 3600 ? { cacheWrite1h: c.tokens } : { cacheWrite5m: c.tokens })),
+  };
+}
 
 /** A project as mc sends it: PROJECT.md's frontmatter, its body, and (dropped here) its local path. */
 const ProjectIn = Frontmatter.extend({ body: z.string().max(20_000).default(''), path: z.string().max(2000).optional() });
@@ -36,8 +57,13 @@ const LiveUpdateIn = z.object({
   since: z.number().int().nonnegative(),
   seq: z.number().int().nonnegative(),
   text: z.string().max(4000).optional(),
-  request: z.object({ id: z.string().min(1).max(64), tool: z.string().max(100), summary: z.string().max(2000) }).optional(),
-  questions: z.array(z.object({ question: z.string().max(1000), options: z.array(z.string().max(300)).max(10) })).max(5).optional(),
+  request: z.object({ id: z.string().min(1).max(64), tool: z.string().max(100), summary: z.string().max(2000), auto: z.boolean().optional(), why: z.string().max(500).optional() }).optional(),
+  questions: z.array(z.object({ question: z.string().max(1000), options: z.array(z.string().max(300)).max(10), multiSelect: z.boolean().optional() })).max(5).optional(),
+  // For the dashboard (2026-12-10): when a waiting session's prompt cache closes, the project it was
+  // opened in when it now works in another's folder, and the session's own name.
+  cache: z.object({ at: z.number().int().nonnegative(), ttl: z.number().int().positive().max(86_400), tokens: z.number().int().nonnegative(), model: z.string().max(100) }).optional(),
+  home: z.string().max(100).optional(),
+  title: z.string().max(200).optional(),
 });
 const DecisionIn = z.object({ request: z.string().min(1).max(64), decision: z.enum(['allow', 'deny']) });
 const LIVE_SHOWN = 24 * 3600; // a session silent for a day is not shown (it likely crashed)
@@ -104,7 +130,17 @@ export function createApi(o: ApiOptions) {
   // What this hub offers, so `mc setup` knows not to add MCP tools it doesn't have yet.
   app.get('/api/hub/info', (c) => c.json({ name: 'Mission Control', features: { tools: false, inbox: false, reports: true, live: true }, install: o.install }));
 
-  app.use('/api/hub/*', async (c, next) => (c.req.path === '/api/hub/info' ? next() : auth('laptop')(c, next)));
+  // The dashboard (public/mission-control/, the same page Tenzin uses: mission-control docs/HUB-PORT.md)
+  // reads these same paths, as it does on Tenzin's hub, with the person's page token: only the reads it
+  // makes and its few writes. Everything else here takes a laptop key.
+  const PAGE_READS = /^\/api\/hub\/(projects|momentum|flags|status|daily|due|time|stretches|sessions|live|oauth\/grants)$/;
+  const PAGE_WRITES = /^\/api\/hub\/(live\/[^/]+\/(decision|close)|messages\/[0-9a-f-]{36}\/done)$/;
+  app.use('/api/hub/*', async (c, next) => {
+    if (c.req.path === '/api/hub/info') return next();
+    if (!/^Bearer mcp_/.test(c.req.header('Authorization') ?? '')) return auth('laptop')(c, next);
+    const ok = c.req.method === 'GET' ? PAGE_READS.test(c.req.path) : c.req.method === 'POST' && PAGE_WRITES.test(c.req.path);
+    return ok ? auth('page')(c, next) : c.json({ error: 'a page link cannot do that' }, 403);
+  });
 
   app.get('/api/hub/whoami', (c) => c.json({ name: c.get('person').name }));
 
@@ -151,10 +187,10 @@ export function createApi(o: ApiOptions) {
   app.post('/api/hub/live', async (c) => {
     const x = await body(c, LiveUpdateIn);
     if (x.state === 'permission' && !x.request) return c.json({ error: 'a permission state needs its request' }, 400);
-    const detail = x.state === 'waiting' ? { text: x.text ?? '' }
-      : x.state === 'permission' ? { request: x.request }
-      : x.state === 'question' ? { questions: x.questions ?? [] }
-      : {};
+    const detail = {
+      ...(x.state === 'waiting' ? { text: x.text ?? '' } : x.state === 'permission' ? { request: x.request } : x.state === 'question' ? { questions: x.questions ?? [] } : {}),
+      ...(x.cache ? { cache: x.cache } : {}), ...(x.home ? { home: x.home } : {}), ...(x.title ? { title: x.title } : {}),
+    };
     await store.liveSet(db(c), c.get('person').id, { session: x.session, project: x.project, cwd: x.cwd, state: x.state, since: x.since, seq: x.seq, detail }, now());
     await store.livePrune(db(c), now() - LIVE_KEPT);
     return c.json({ ok: true });
@@ -169,6 +205,62 @@ export function createApi(o: ApiOptions) {
     const t = await store.createToken(db(c), c.get('person').id, 'page', label ?? 'mc open');
     return c.json({ url: `${o.appUrl}/#v=${t.secret}` });
   });
+
+  // --- The dashboard's reads, in the shapes Tenzin's hub gives (journal's server/src/hub/app.ts) --
+  // The figures come from shared/reports.ts, journal's own, over this person's things.
+  const rs = (c: Context<Env>) => store.reportStore(db(c), c.get('person').id);
+  const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+  const days = (c: Context, dflt: number) => Math.min(90, Math.max(1, Number(c.req.query('days') ?? dflt) || dflt));
+
+  app.get('/api/hub/projects', async (c) => c.json({ projects: await rs(c).projects() }));
+  app.get('/api/hub/sessions', async (c) => c.json({ sessions: await recentSessions(rs(c), now(), days(c, 7), c.req.query('project') || undefined) }));
+  app.get('/api/hub/due', async (c) => {
+    const from = todayLocal(new Date(now() * 1000));
+    return c.json({ from, items: dueBetween(await rs(c).projects(), from, addDays(from, days(c, 7) - 1)) });
+  });
+  app.get('/api/hub/time', async (c) => {
+    const today = todayLocal(new Date(now() * 1000));
+    const from = c.req.query('from') ?? today.slice(0, 8) + '01';
+    const to = c.req.query('to') ?? today;
+    const q = c.req.query('by');
+    const by = q === 'project' || q === 'tag' ? q : 'client';
+    if (![from, to].every((d) => ISO_DAY.test(d))) return c.json({ error: 'dates are YYYY-MM-DD' }, 400);
+    if (c.req.query('detail') === '1') return c.json({ from, to, by, ...(await timeDetail(rs(c), from, to, by)) });
+    return c.json({ from, to, by, rows: await timeReport(rs(c), from, to, by) });
+  });
+  app.get('/api/hub/stretches', async (c) => {
+    const date = c.req.query('date') ?? todayLocal(new Date(now() * 1000));
+    if (!ISO_DAY.test(date)) return c.json({ error: 'date is YYYY-MM-DD' }, 400);
+    return c.json({ date, stretches: await dayStretches(rs(c), date) });
+  });
+  app.get('/api/hub/daily', async (c) => c.json(await dailyHours(rs(c), todayLocal(new Date(now() * 1000)), days(c, 28))));
+  app.get('/api/hub/momentum', async (c) => {
+    const h = Number(c.req.query('h') ?? 7);
+    if (!(h >= 1 && h <= 60)) return c.json({ error: 'h is a half-life in days, 1 to 60' }, 400);
+    return c.json({ now: now(), halfLifeDays: h, projects: await momentumReport(rs(c), now(), h) });
+  });
+  app.get('/api/hub/flags', async (c) => c.json({ flags: await computeFlags(rs(c), todayLocal(new Date(now() * 1000)), now()) }));
+  // `has` tells the dashboard which parts of Tenzin's setup this hub has not got, so it leaves them
+  // out (no warning that reminder emails or the calendar have stopped, when there are none).
+  app.get('/api/hub/status', async (c) => c.json({ now: now(), ...(await store.lastHeard(db(c), c.get('person').id)), has: HUB_HAS }));
+  app.get('/api/hub/live', async (c) => c.json({
+    sessions: (await store.live(db(c), c.get('person').id, now() - LIVE_SHOWN)).map(({ detail: { cache, home, title, ...detail }, ...s }) => ({ ...s, home, title, detail, cache: cacheView(cache) })),
+    now: now(),
+  }));
+  app.get('/api/hub/oauth/grants', (c) => c.json({ grants: [] }));
+  // Its writes: Allow or Deny, Done, and a report dealt with.
+  app.post('/api/hub/live/:session/decision', async (c) => {
+    const d = await body(c, DecisionIn);
+    return (await store.liveDecide(db(c), c.get('person').id, c.req.param('session'), d.request, d.decision))
+      ? c.json({ ok: true })
+      : c.json({ error: 'that request is no longer waiting' }, 409);
+  });
+  app.post('/api/hub/live/:session/close', async (c) =>
+    (await store.liveClose(db(c), c.get('person').id, c.req.param('session'), now()))
+      ? c.json({ ok: true })
+      : c.json({ error: 'that session is not open' }, 409));
+  app.post('/api/hub/messages/:id/done', async (c) =>
+    (await store.closeMessage(db(c), c.get('person').id, c.req.param('id'), now())) ? c.json({ done: true }) : c.json({ error: 'not found' }, 404));
 
   // --- For the page ---------------------------------------------------------------------------
   app.use('/api/page', auth('page'));

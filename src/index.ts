@@ -6,8 +6,11 @@
  * /api/ready   strict: 200 only when the DB is up and migrations ran (the deploy waits on it).
  * /api/hub/*   for mc on people's laptops (laptop keys).   /api/page*  for their page (page tokens).
  * /, /join     the page: public/ (index.html, app.js, style.css), served from memory, never cached.
+ * /mission-control/  the dashboard, the same page Tenzin uses (public/mission-control/, copied from journal by
+ *               mission-control's scripts/sync-hub-page.sh; docs/HUB-PORT.md), with headers of its own.
  */
 import 'dotenv/config';
+import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
@@ -44,19 +47,29 @@ const install = process.env.MC_INSTALL ?? 'git clone https://github.com/tnznw/mi
 
 const app = new Hono();
 
-app.use('*', secureHeaders({
-  contentSecurityPolicy: {
-    defaultSrc: ["'self'"],
-    scriptSrc: ["'self'"],
-    styleSrc: ["'self'"],
-    imgSrc: ["'self'", 'data:'],
-    connectSrc: ["'self'"],
-    frameAncestors: ["'none'"],
-    baseUri: ["'none'"],
-    formAction: ["'none'"],
-  },
-  referrerPolicy: 'no-referrer',
-}));
+// The page and dashboard files, read once (dist/public after a build, ../public when run from src with tsx).
+const here = import.meta.dirname;
+const publicDir = existsSync(join(here, 'public')) ? join(here, 'public') : join(here, '..', 'public');
+const dashDir = join(publicDir, 'mission-control');
+const dashHtml = existsSync(join(dashDir, 'index.html')) ? readFileSync(join(dashDir, 'index.html'), 'utf8') : null;
+// The dashboard's one inline script (it sets the theme before the page draws) is allowed by its hash,
+// and its few inline style attributes by 'unsafe-inline' for styles; nothing else differs.
+const inlineScripts = dashHtml ? [...dashHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`) : [];
+const csp = (dash: boolean) => ({
+  defaultSrc: ["'self'"],
+  scriptSrc: dash ? ["'self'", ...inlineScripts] : ["'self'"],
+  styleSrc: dash ? ["'self'", "'unsafe-inline'"] : ["'self'"],
+  imgSrc: ["'self'", 'data:'],
+  fontSrc: ["'self'"],
+  mediaSrc: ["'self'", 'blob:'],
+  connectSrc: ["'self'"],
+  frameAncestors: ["'none'"],
+  baseUri: ["'none'"],
+  formAction: ["'none'"],
+});
+const pageHeaders = secureHeaders({ contentSecurityPolicy: csp(false), referrerPolicy: 'no-referrer' });
+const dashHeaders = secureHeaders({ contentSecurityPolicy: csp(true), referrerPolicy: 'no-referrer' });
+app.use('*', (c, next) => (c.req.path.startsWith('/mission-control/') ? dashHeaders(c, next) : pageHeaders(c, next)));
 
 app.get('/api/health', async (c) => {
   const env = process.env.AWESOMATE_ENV ?? process.env.NODE_ENV ?? 'development';
@@ -89,9 +102,7 @@ app.get('/api/ready', async (c) => {
 
 app.route('/', createApi({ db: getPool, appUrl, install }));
 
-// The page. dist/public after a build, ../public when run from src with tsx.
-const here = import.meta.dirname;
-const publicDir = existsSync(join(here, 'public')) ? join(here, 'public') : join(here, '..', 'public');
+// The page.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/join': ['index.html', 'text/html; charset=utf-8'],
@@ -113,6 +124,18 @@ for (const [route, [file, type]] of Object.entries(icons)) {
   const bytes = new Uint8Array(readFileSync(join(publicDir, file)));
   app.get(route, (c) => c.body(bytes, 200, { 'Content-Type': type, 'Cache-Control': 'public, max-age=3600' }));
 }
+// The dashboard. Its scripts and styles change with each copy, so never cached; journal's sign-in helper
+// (/session.js) has nothing to do here, and the page's own link (mc open) signs it in instead.
+if (dashHtml) {
+  app.get('/mission-control', (c) => c.redirect('/mission-control/', 301));
+  app.get('/mission-control/', (c) => c.body(dashHtml, 200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }));
+  const dashFiles: Record<string, string> = { 'missioncontrol.js': 'text/javascript; charset=utf-8', 'missioncontrol.css': 'text/css; charset=utf-8', 'codicon.ttf': 'font/ttf', 'favicon.ico': 'image/x-icon', 'favicon.svg': 'image/svg+xml', 'apple-touch-icon.png': 'image/png' };
+  for (const [file, type] of Object.entries(dashFiles)) {
+    const bytes = new Uint8Array(readFileSync(join(dashDir, file)));
+    app.get(`/mission-control/${file}`, (c) => c.body(bytes, 200, { 'Content-Type': type, 'Cache-Control': 'no-cache' }));
+  }
+}
+app.get('/session.js', (c) => c.body('', 200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }));
 app.get('/robots.txt', (c) => c.text('User-agent: *\nDisallow: /\n'));
 // Never let Cloudflare keep a 404: it would go on serving it after the file exists.
 app.notFound((c) => c.json({ error: 'not found' }, 404, { 'Cache-Control': 'no-store' }));

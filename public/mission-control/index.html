@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en" data-look="kimbie-dark" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mission Control</title>
+<link rel="icon" href="/mission-control/favicon.ico?v=4" sizes="32x32">
+<link rel="icon" href="/mission-control/favicon.svg?v=4" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/mission-control/apple-touch-icon.png?v=4">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#362712">
+<script>
+/* MISSION CONTROL v2 (2026-11-24): VS Code's look and layout, after Aletheia's Editor layout.
+   Runs before first paint, so the page doesn't flash one theme and then switch. Reads this
+   browser's choice of VS Code theme (mc_look); sanitised to a known name, because it goes straight
+   into an attribute and localStorage is editable by whoever owns the browser. A choice made
+   before v2 (mc_theme: kimbie, beige, black, white, auto) carries over to its nearest theme.
+   Everything written by a person (names, tasks, messages) is set with textContent, never
+   innerHTML: this origin keeps sign-in tokens in localStorage. */
+(function () {
+  var LIGHT = ['light-2026', 'light-visual-studio', 'light-modern', 'light-plus', 'quiet-light', 'solarized-light', 'kimbie-light', 'light-high-contrast'];
+  var DARK = ['dark-2026', 'abyss', 'dark-visual-studio', 'dark-modern', 'dark-plus', 'kimbie-dark', 'monokai', 'monokai-dimmed', 'red', 'solarized-dark', 'tomorrow-night-blue', 'dark-high-contrast'];
+  var look = null, old = null;
+  try { look = localStorage.getItem('mc_look'); old = localStorage.getItem('mc_theme'); } catch (e) { /* private mode */ }
+  if (LIGHT.indexOf(look) < 0 && DARK.indexOf(look) < 0) {
+    var light = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+    look = old === 'beige' ? 'kimbie-light' : old === 'black' ? 'dark-modern' : old === 'white' ? 'light-modern' : old === 'auto' && light ? 'light-modern' : 'kimbie-dark';
+  }
+  document.documentElement.setAttribute('data-look', look);
+  document.documentElement.setAttribute('data-mode', LIGHT.indexOf(look) >= 0 ? 'light' : 'dark');
+  /* Simple mode (Settings): everything stripped back to what needs you. Set here too, so the full
+     frame never flashes first. */
+  try { if (localStorage.getItem('mc_simple') === 'on') document.documentElement.setAttribute('data-simple', ''); } catch (e) { /* private mode */ }
+})();
+</script>
+<link rel="stylesheet" href="missioncontrol.css?v=14">
+</head>
+<body>
+<div id="gate" hidden></div>
+<div id="app" hidden>
+  <header class="titlebar">
+    <span class="tb-side" id="tbTitle">Mission Control</span>
+    <button type="button" class="cmdc" id="cmdBtn" aria-label="Search projects and commands" title="Search projects and commands (Ctrl or ⌘ K)"><i class="ci" aria-hidden="true">&#xea6d;</i><span>Search projects and commands</span><kbd>⌘K</kbd></button>
+    <span class="tb-side tb-right"><span id="tbClock"></span><button type="button" class="icb away-btn" id="awayBtn" aria-pressed="false" hidden><i class="ci" aria-hidden="true">&#xeadb;</i><span class="away-lbl">Away</span></button><button type="button" class="icb simple-only" id="simpleGear" aria-label="Settings" title="Settings"><i class="ci" aria-hidden="true">&#xeb51;</i></button><button type="button" class="icb simple-only" id="simpleExit" aria-label="Leave simple mode: show everything again" title="Leave simple mode: show everything again"><i class="ci" aria-hidden="true">&#xeb4d;</i></button></span>
+  </header>
+
+  <div class="frame">
+    <nav class="actbar" id="actbar" aria-label="Views"></nav>
+
+    <aside class="side" aria-label="Explorer">
+      <div class="side-h">Mission Control</div>
+      <button type="button" class="sec" id="secS" aria-expanded="true"><i class="ci" aria-hidden="true">&#xeab4;</i><span class="lbl">Sessions</span><span class="cnt" id="secSCount">0</span></button>
+      <div id="sideSessions"></div>
+      <button type="button" class="sec" id="secP" aria-expanded="true" style="margin-top: 6px"><i class="ci" aria-hidden="true">&#xeab4;</i><span class="lbl">Projects</span><span class="cnt" id="secPCount">0</span></button>
+      <div id="sideProjects"></div>
+    </aside>
+
+    <main class="editor">
+      <div class="tabsbar">
+        <div class="tabs" id="tabs" role="tablist" aria-label="Open tabs"></div>
+        <div class="tab-acts">
+          <div class="seg" id="modeSeg" role="group" aria-label="Sessions view"></div>
+          <button type="button" class="icb" id="panelBtn" aria-label="Show or hide the panel" title="Show or hide the panel"><i class="ci" aria-hidden="true">&#xebf2;</i></button>
+        </div>
+      </div>
+      <div class="crumbs" id="crumbs"></div>
+
+      <div class="content" id="content">
+        <section class="view" id="vSessions" aria-label="Sessions">
+          <div class="panel slider" id="slider"></div>
+          <div class="phone-seg" id="phoneSeg" role="group" aria-label="Sessions view"></div>
+          <div class="sess-head"><h1 id="sessHead"></h1><span id="sessHint"></span></div>
+          <div class="alerts" id="alerts" hidden></div>
+          <div class="cards" id="cards"></div>
+          <div class="wall" id="wall"></div>
+          <div id="timeline"></div>
+          <section class="workers" id="workers" aria-label="Workers" hidden></section>
+        </section>
+
+        <section class="view simple" id="vSimple" aria-label="What needs you" hidden></section>
+        <section class="view" id="vProjects" aria-label="All projects" hidden></section>
+        <section class="view narrow" id="vProject" aria-label="Project" hidden></section>
+
+        <section class="view" id="vTime" aria-label="Time" hidden>
+          <div class="pv-head"><h1>Time</h1><div class="seg" id="tvPeriods" role="group" aria-label="Period"></div></div>
+          <div class="panel tv-top">
+            <div class="tv-head">
+              <div><div class="lbl" id="tvRange"></div><div class="tv-total mono" id="tvTotal"></div></div>
+              <span class="muted" id="tvHint"></span>
+            </div>
+            <div class="days" id="tvDays"></div>
+            <p class="muted" id="tvNote" hidden></p>
+          </div>
+          <section class="panel tv-spend" aria-labelledby="spendH">
+            <div class="tv-head">
+              <div><div class="lbl" id="spendH">API value by day</div><div class="sp-legend" id="spLegend"></div></div>
+              <span class="sp-acts"><span class="muted" id="spHint"></span><button type="button" class="lnk" id="spTable" aria-pressed="false">Table</button></span>
+            </div>
+            <div class="sp-wrap"><div class="sp-days" id="spDays" role="group" aria-label="API value by day, by kind of work. Click a day to see just that day."></div><div class="sp-tip" id="spTip" role="tooltip" hidden></div></div>
+            <div id="spTableBox" hidden></div>
+            <p class="muted sp-note" id="spNote"></p>
+          </section>
+          <div class="tv-cols">
+            <section class="panel"><div class="list-h"><span class="lbl">By project</span> <span class="muted" id="tvProjMeta"></span></div><ol class="hbars" id="tvProjects"></ol></section>
+            <section class="panel"><div class="list-h"><span class="lbl">By tag</span> <span class="muted">A project with two tags counts in both</span></div><ol class="hbars" id="tvTags"></ol></section>
+          </div>
+          <section class="panel tv-desk" aria-labelledby="deskH">
+            <div class="list-h"><span class="lbl" id="deskH">At the desk</span> <span class="muted">Sessions running at once count once, as if looking down on the timeline</span></div>
+            <div id="tvDesk"></div>
+            <p class="muted sp-note">Session time adds up every session, as hours per project do. At once is session time divided by time at the desk. Claude Code sessions only: time logged by hand has no clock times.</p>
+          </section>
+        </section>
+
+        <section class="view" id="vGraph" aria-label="Graph" hidden>
+          <div class="pv-head"><h1>Graph</h1><span class="muted">Drawn by the journal's own engine. Size is momentum; lines join projects worked on the same days.</span><div class="seg" id="graphHalflife" role="group" aria-label="How fast older hours fade" style="margin-left: auto"></div></div>
+          <iframe class="graphframe" id="graphFrame" title="Projects as a graph: size is momentum, lines join projects worked on the same days"></iframe>
+          <div id="graphFocus"></div>
+        </section>
+
+        <section class="view settings" id="vSettings" aria-label="Settings" hidden>
+          <h1 class="sh" style="font-size: 20px">Settings</h1>
+          <section aria-labelledby="setSimple"><h2 class="sh" id="setSimple">Simple mode</h2><p class="desc">Strip it all back, like VS Code's Zen mode: only the sessions waiting on you and what is due today, with no side bars, tabs, panel or figures. The button at the top right brings everything back. Kept in this browser.</p>
+            <label class="check"><input type="checkbox" id="simpleOn">Simple mode</label></section>
+          <section aria-labelledby="setTheme"><h2 class="sh" id="setTheme">Color Theme</h2><p class="desc">VS Code's own themes. Each one sets light or dark with it. Kept in this browser.</p><div class="looks" id="looks"></div></section>
+          <section aria-labelledby="setSound"><h2 class="sh" id="setSound">Sounds</h2><p class="desc">A short sound for each thing that happens, like VS Code's accessibility signals. Browsers only play sound after you have clicked somewhere on the page once. Leave the page open, even behind other windows, and it still sounds when a session needs you (up to a minute late once it has been hidden a while). A phone stops pages you are not looking at, so it stays quiet there.</p>
+            <label class="check" style="margin-bottom: 10px"><input type="checkbox" id="soundOn">Play sounds</label>
+            <div class="panel" id="sigs"></div></section>
+          <section aria-labelledby="setPhone"><h2 class="sh" id="setPhone">On the phone</h2><p class="desc">What Sessions opens on from a phone. The other views are one tap away there.</p><div class="seg" id="phoneDefault" role="group" aria-label="The phone opens on"></div></section>
+          <section aria-labelledby="setFig"><h2 class="sh" id="setFig">Figures</h2><label class="check"><input type="checkbox" id="slideOn">Slide through Today, 7 days and All time every 8 seconds</label></section>
+          <section aria-labelledby="setSys"><h2 class="sh" id="setSys">System</h2><p class="desc" id="sysSummary"></p><div class="panel"><div class="leds" id="status" aria-label="System status"></div></div></section>
+          <section aria-labelledby="setApps"><h2 class="sh" id="setApps">Connected apps</h2><p class="desc">Apps that can use Mission Control's tools, such as claude.ai.</p><div class="panel" id="apps"></div></section>
+        </section>
+
+        <div class="view" id="vEmpty" hidden>
+          <div style="min-height: 320px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px">
+            <i class="ci muted" aria-hidden="true" style="font-size: 72px; opacity: .35">&#xeb34;</i>
+            <a class="lnk" href="#sessions" style="font-size: 13px">Show sessions</a>
+          </div>
+        </div>
+      </div>
+
+      <section class="bpanel" id="bpanel" aria-label="Panel">
+        <div class="bpanel-tabs" id="bpanelTabs" role="tablist" aria-label="Panel"></div>
+        <div class="bpanel-list" id="bpanelList"></div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="statusbar" id="statusbar"></footer>
+  <nav class="pnav" id="pnav" aria-label="Sections"></nav>
+
+  <div class="palette" id="palette" hidden>
+    <button type="button" class="veil" id="paletteVeil" aria-label="Close the command palette"></button>
+    <div class="box" role="dialog" aria-label="Command palette">
+      <input type="text" id="paletteQ" placeholder="Type a command or a project's name" aria-label="Command or project" autocomplete="off" spellcheck="false">
+      <div class="list" id="paletteList" role="listbox" aria-label="Commands"></div>
+    </div>
+  </div>
+
+  <div class="palette sumpop" id="sumPop" hidden>
+    <button type="button" class="veil" id="sumVeil" aria-label="Close the summary"></button>
+    <div class="box sum-box" role="dialog" aria-modal="true" aria-labelledby="sumTitle">
+      <div class="sum-h"><b id="sumTitle"></b><button type="button" class="icb" id="sumClose" aria-label="Close the summary"></button></div>
+      <div class="seg sum-len" id="sumLen" role="group" aria-label="Length"></div>
+      <p class="sum-text" id="sumText" aria-live="polite"></p>
+      <div class="sum-acts">
+        <button type="button" class="btn" id="sumPlay" aria-pressed="false"></button>
+        <select id="sumVoice" aria-label="Voice"></select>
+        <select id="sumSpeed" aria-label="Speed" title="Speed"></select>
+        <button type="button" class="btn2" id="sumAgain">Write again</button>
+      </div>
+      <p class="sum-meta" id="sumMeta"></p>
+    </div>
+  </div>
+</div>
+<script src="/session.js"></script>
+<script src="missioncontrol.js?v=21"></script>
+</body>
+</html>

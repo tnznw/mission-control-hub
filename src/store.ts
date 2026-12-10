@@ -2,6 +2,7 @@
 // write across people. Postgres placeholders are $1, $2, ...; values are never put into SQL text.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { stretches, type ActivityEvent } from './shared/time.js';
+import type { ReportStore } from './shared/reports.js';
 
 /** pg's Pool and PGlite both fit this. */
 export interface Db {
@@ -207,8 +208,11 @@ export async function pageData(db: Db, person: Person, now: number) {
 export type LiveState = 'working' | 'waiting' | 'permission' | 'question' | 'ended' | 'closed'; // closed: Done on their page
 export interface LiveDetail {
   text?: string;
-  request?: { id: string; tool: string; summary: string };
-  questions?: { question: string; options: string[] }[];
+  request?: { id: string; tool: string; summary: string; auto?: boolean; why?: string };
+  questions?: { question: string; options: string[]; multiSelect?: boolean }[];
+  cache?: { at: number; ttl: number; tokens: number; model: string }; // a waiting session's prompt cache
+  home?: string; // the project it was opened in, when it works in another's folder now
+  title?: string; // the session's own name
 }
 export interface LiveIn { session: string; project: string; cwd: string; state: LiveState; since: number; seq: number; detail: LiveDetail }
 
@@ -281,4 +285,55 @@ export async function liveClose(db: Db, person: string, session: string, now: nu
 /** Everyone's sessions not heard from since `before` (they crashed, or the laptop went away). */
 export async function livePrune(db: Db, before: number): Promise<void> {
   await db.query(`DELETE FROM live WHERE updated_at < $1`, [before]);
+}
+
+// --- The dashboard's figures (2026-12-10, mission-control docs/HUB-PORT.md) ------------------------
+// Tenzin's dashboard works out its figures with journal's reports.ts (a copy in shared/), which reads
+// through a ReportStore. This is that store for one person, over this app's tables. What the app has
+// no table for yet comes back empty: time logged by hand, sessions moved to another project, messages
+// sent to a project, and reminder emails not delivered.
+
+/** The figures' view of one person's things. Every query filters on the person. */
+export function reportStore(db: Db, person: string): ReportStore {
+  return {
+    async projects() {
+      const { rows } = await db.query(`SELECT data, missing FROM projects WHERE person_id = $1 ORDER BY id`, [person]);
+      return rows.map((r) => ({ ...(typeof r.data === 'string' ? JSON.parse(r.data) : r.data), missing: r.missing as boolean }));
+    },
+    async events(fromTs, toTs) {
+      const { rows } = await db.query(
+        `SELECT id, session, project, kind, ts, cwd FROM events WHERE person_id = $1 AND ts >= $2 AND ts < $3 ORDER BY ts`,
+        [person, fromTs, toTs],
+      );
+      return rows.map((r) => ({ id: r.id, session: r.session, project: r.project, kind: r.kind, ts: Number(r.ts), cwd: r.cwd }));
+    },
+    async usage(fromTs, toTs) {
+      const { rows } = await db.query(`SELECT row FROM usage_rows WHERE person_id = $1 AND ts >= $2 AND ts < $3 ORDER BY ts`, [person, fromTs, toTs]);
+      return rows.map((r) => (typeof r.row === 'string' ? JSON.parse(r.row) : r.row));
+    },
+    async sessionMoves() { return new Map(); },
+    async messages(f) {
+      if (f.direction === 'to_project') return [];
+      const { rows } = await db.query(
+        `SELECT id, project, kind, body, created_at FROM messages
+          WHERE person_id = $1 AND ($2::text = 'any' OR (done_at IS NULL) = ($2::text = 'open'))
+          ORDER BY created_at DESC LIMIT 200`,
+        [person, f.status ?? 'any'],
+      );
+      return rows.map((r) => ({ id: r.id, project: r.project, kind: r.kind, body: r.body, createdAt: Number(r.created_at) }));
+    },
+    async manual() { return []; },
+    async undelivered() { return []; },
+  };
+}
+
+/** When this person's laptop was last heard from, for the dashboard's status line. */
+export async function lastHeard(db: Db, person: string) {
+  const { rows } = await db.query(
+    `SELECT (SELECT max(ts) FROM events WHERE person_id = $1) AS activity, (SELECT max(indexed_at) FROM projects WHERE person_id = $1) AS indexed,
+            (SELECT max(ts) FROM usage_rows WHERE person_id = $1) AS usage, (SELECT count(*) FROM projects WHERE person_id = $1) AS projects`,
+    [person],
+  );
+  const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  return { lastActivityAt: n(rows[0].activity), lastIndexAt: n(rows[0].indexed), lastUsageAt: n(rows[0].usage), projects: Number(rows[0].projects) };
 }

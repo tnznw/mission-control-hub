@@ -59,7 +59,9 @@ test('each token opens only its own side', async () => {
   assert.equal((await call('GET', '/api/hub/info')).data.features.tools, false);
   assert.equal((await call('GET', '/api/hub/whoami')).status, 401);
   assert.equal((await call('GET', '/api/hub/whoami', 'mcl_wrong')).status, 401);
-  assert.equal((await call('GET', '/api/hub/whoami', sam.page)).status, 401); // a page token can't push
+  assert.equal((await call('GET', '/api/hub/whoami', sam.page)).status, 403); // a page token can't push
+  assert.equal((await call('POST', '/api/hub/index', sam.page, { projects: [] })).status, 403);
+  assert.equal((await call('GET', '/api/hub/projects', sam.page)).status, 200); // but the dashboard reads with it
   assert.equal((await call('GET', '/api/page', sam.laptop)).status, 401); // a laptop key isn't a page link
   assert.equal((await call('GET', '/api/page', sam.page)).status, 200);
 });
@@ -253,4 +255,69 @@ test('whoever runs their own hub makes their laptop key on the server, with no i
   assert.equal(c.made, true);
   assert.notEqual(c.person.id, a.person.id);
   assert.equal((await call('GET', '/api/hub/whoami', c.key)).data.name, 'Alex');
+});
+
+test("the dashboard reads in the shapes Tenzin's hub gives, each person only their own", async () => {
+  const { call, join } = await setup();
+  const sam = await join('Sam'), alex = await join('Alex');
+  const day = '2027-01-15'; // NOW is 7 pm on it in Melbourne
+  await call('POST', '/api/hub/index', sam.laptop, { projects: [project('app', { client: 'Acme', tags: ['freelance'] }), project('web')] });
+  // Two sessions at once for an hour: 2 hours on projects, 1 at the desk.
+  const ev = (session: string, p: string) => [0, 1, 2, 3, 4].map((i) => ({ id: `${session}-${i}`, session, project: p, kind: i === 0 ? 'start' : i === 4 ? 'end' : 'tick', ts: NOW - 3600 + i * 900, cwd: `/Users/sam/code/${p}` }));
+  assert.equal((await call('POST', '/api/hub/activity', sam.laptop, { events: [...ev('s1', 'app'), ...ev('s2', 'web')] })).data.added, 10);
+  await call('POST', '/api/hub/usage', sam.laptop, { rows: [{ id: 'msg_1', session: 's1', project: 'app', model: 'claude-opus-5-5', ts: NOW - 1000, input: 100_000, output: 10_000, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, webSearch: 0, fast: false }] });
+  await call('POST', '/api/hub/live', sam.laptop, { session: 's1', project: 'app', cwd: '/Users/sam/code/app', state: 'waiting', since: NOW - 60, seq: 1, text: 'Done.', title: 'Fix the login', cache: { at: NOW - 60, ttl: 300, tokens: 50_000, model: 'claude-opus-5-5' } });
+  const get = async (path: string, who = sam) => { const r = await call('GET', `/api/hub${path}`, who.page); assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.data)}`); return r.data; };
+
+  const t = await get(`/time?by=project&detail=1&from=${day}&to=${day}`);
+  assert.deepEqual([t.total.hours, t.total.desk, t.total.sessionHours, t.total.sessions], [2, 1, 2, 2]);
+  assert.equal(t.total.usd, 0.6); // 100k in at $4, 10k out at $20 a million
+  assert.deepEqual(t.rows.map((r: any) => [r.key, r.hours]).sort(), [['app', 1], ['web', 1]]);
+  assert.deepEqual((await get(`/time?by=client&from=${day}&to=${day}`)).rows.map((r: any) => r.key).sort(), ['Acme', 'no client']);
+  assert.deepEqual((await get(`/time?by=tag&from=${day}&to=${day}`)).rows.map((r: any) => r.key).sort(), ['freelance', 'untagged']);
+  const d = await get('/daily?days=7');
+  assert.deepEqual(d.rows.filter((r: any) => r.date === day).map((r: any) => [r.project, r.hours]).sort(), [['app', 1], ['web', 1]]);
+  assert.deepEqual(d.desk, [{ date: day, hours: 1, sessionHours: 2 }]);
+  assert.equal(d.usage[0].project, 'app');
+  assert.equal((await get(`/stretches?date=${day}`)).stretches.length, 2);
+  assert.equal((await get('/sessions?days=7')).sessions.length, 2);
+  assert.deepEqual((await get('/sessions?days=90&project=app')).sessions.map((s: any) => s.session), ['s1']);
+  assert.deepEqual((await get('/momentum?h=7')).projects.map((p: any) => [p.id, p.week]).sort(), [['app', 1], ['web', 1]]);
+  assert.ok((await get('/flags')).flags.some((f: any) => f.kind === 'overdue' && f.project === 'app'));
+  assert.ok((await get('/due?days=14')).items.some((i: any) => i.project === 'web' && i.kind === 'overdue'));
+  const st = await get('/status');
+  assert.equal(st.projects, 2);
+  assert.equal(st.lastActivityAt, NOW);
+  assert.equal(st.has.calendar, false);
+  const live = (await get('/live')).sessions;
+  assert.equal(live[0].title, 'Fix the login');
+  assert.equal(live[0].detail.text, 'Done.');
+  assert.equal(live[0].detail.cache, undefined);
+  assert.equal(live[0].cache.expires, NOW + 240);
+  assert.ok(live[0].cache.coldUsd > live[0].cache.warmUsd);
+  assert.deepEqual((await get('/oauth/grants')).grants, []);
+
+  // Alex sees none of it.
+  assert.deepEqual((await get('/projects', alex)).projects, []);
+  assert.equal((await get(`/time?by=project&detail=1&from=${day}&to=${day}`, alex)).total.hours, 0);
+  assert.deepEqual((await get('/live', alex)).sessions, []);
+  assert.equal((await call('POST', '/api/hub/live/s1/close', alex.page, {})).status, 409);
+  // The page's writes, and nothing a laptop sends.
+  assert.equal((await call('POST', '/api/hub/live/s1/close', sam.page, {})).status, 200);
+  assert.equal((await call('POST', '/api/hub/live', sam.page, { session: 's9', project: 'app', cwd: '/', state: 'working', since: NOW, seq: 2 })).status, 403);
+  assert.equal((await call('POST', '/api/hub/usage', sam.page, { rows: [] })).status, 403);
+});
+
+test('every request the dashboard makes when it opens answers its page link', async () => {
+  const { call, join } = await setup();
+  const sam = await join('Sam');
+  const today = '2027-01-15', from7 = '2027-01-09';
+  for (const path of ['/projects', '/momentum?h=7', '/flags', '/status', '/oauth/grants', '/daily?days=31', '/due?days=14',
+    `/time?by=project&detail=1&from=${today}&to=${today}`, `/time?by=project&detail=1&from=${from7}&to=${today}`, `/time?by=project&detail=1&from=2020-01-01&to=${today}`,
+    '/stretches', '/live', '/sessions?days=90&project=app']) {
+    const r = await call('GET', `/api/hub${path}`, sam.page);
+    assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.data)}`);
+  }
+  // A link that no longer works is a 401, which the dashboard answers with its sign-in gate.
+  assert.equal((await call('GET', '/api/hub/projects', 'mcp_' + 'x'.repeat(32))).status, 401);
 });

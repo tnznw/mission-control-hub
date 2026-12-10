@@ -52,7 +52,8 @@ Tell the person in a line what you did after each step. Ask before anything goes
 
    Never run the key command without the pipe: the key would land in your output. The first run makes them
    the hub's owner; the same line on another laptop gives that laptop a key of its own (same name). Then
-   `<folder>/bin/mc open` opens their page. If they already have an earlier Mission Control on that laptop,
+   `<folder>/bin/mc open` opens their Mission Control (the dashboard, at `/mission-control/`; the page at `/`
+   keeps their laptop keys). If they already have an earlier Mission Control on that laptop,
    the engine's `mc init ... --adopt` switches it over and keeps their summaries and hours.
 
 ## Updates
