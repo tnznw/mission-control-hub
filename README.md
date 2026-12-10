@@ -2,14 +2,15 @@
 
 The server side of Mission Control: each person's page, and the place their laptop's `mc` sends project
 summaries, Claude Code session time and live sessions to. Run it on your own Awesomate account and your
-Mission Control is yours alone: your hosting, your database, your invites.
+Mission Control is yours alone: your hosting, your database, your keys. Nobody gives you anything: your
+own Claude Code sets it up, and makes your laptop's key on your own server.
 
 This repository is published from Mission Control's own one. Changes made here are overwritten. The laptop
 side is the engine: https://github.com/tnznw/mission-control-engine.
 
 What it is: a Node app (Hono and Postgres). `src/api.ts` has the routes, `src/store.ts` the queries (every one
 filters on the person), `src/index.ts` health checks and the page, `public/` the page itself, `src/admin.ts`
-invites, `migrations/` the tables. Secrets are kept as SHA-256 hashes only. `npm test` runs the API on PGlite
+laptop keys and invites (run on the server), `migrations/` the tables. Secrets are kept as SHA-256 hashes only. `npm test` runs the API on PGlite
 (real Postgres in memory), with two people side by side who can't see or change each other's things.
 
 ## Set up with Claude Code
@@ -38,21 +39,32 @@ Tell the person in a line what you did after each step. Ask before anything goes
    which applies `migrations/*.sql` in order.
 4. **Dev first.** Push `dev`, watch the run, and check `/api/ready` on the dev address with `awesomate_app_health`.
 5. **Live, with their OK.** Then `staging` and `main`. Read the real addresses from `awesomate_app_get`.
-6. **Their invite.** Over SSH on their hosting:
-   `cd ~/apps/<app>-prod && node dist/admin.js invite "<their name>"`. It prints a one-time join link, good for
-   14 days (`--days 1-60` to change it). Give it to them. `node dist/admin.js people` lists who has joined.
-7. **Hand over to the engine.** They open the link and press "Create my Mission Control"; the page shows their
-   laptop key and the install steps. Then they set up the engine as its README says ("Set up with Claude Code"),
-   with one change: connect to their own hub, `mc connect https://<their live address> --paste`. If they already
-   have an earlier Mission Control on that laptop, the engine's `mc init ... --adopt` switches it over and keeps
-   their summaries and hours.
+6. **Their laptop: no invite, no key to copy.** Set up the engine on their laptop as its README says
+   (https://github.com/tnznw/mission-control-engine, "Steps for Claude"), with this hub's live address as
+   their hub. Its connect step makes their laptop key here, on the server, and pipes it straight into
+   `mc connect`, which saves it in `~/.mission-control/config.json` without showing it. Over Awesomate's SSH
+   helper (the awesomate-hosting skill's `scripts/ssh-connect.sh`, which runs one command):
+
+   ```sh
+   ~/.claude/skills/awesomate-hosting/scripts/ssh-connect.sh 'cd ~/apps/<app>-prod && PATH=/opt/cpanel/ea-nodejs22/bin:$PATH node dist/admin.js key "<their name>"' \
+     | <folder>/bin/mc connect https://<their live address>
+   ```
+
+   Never run the key command without the pipe: the key would land in your output. The first run makes them
+   the hub's owner; the same line on another laptop gives that laptop a key of its own (same name). Then
+   `<folder>/bin/mc open` opens their page. If they already have an earlier Mission Control on that laptop,
+   the engine's `mc init ... --adopt` switches it over and keeps their summaries and hours.
 
 ## Updates
 
 New versions are published here. To take one: `git pull upstream main` in their repository, push `dev`, check
 it, then `staging` and `main`. New tables come with the update, in `migrations/`, and apply on deploy.
 
-## Inviting other people
+Set up from an earlier version, which asked for an invite? Take the update, then do step 6: no invite needed.
 
-Anyone they invite gets their own page on their hub: `node dist/admin.js invite "Name"` on the live app. People
-can't see each other's things. The page link works like a password: anyone holding it sees that person's page.
+## Other people on their hub (optional)
+
+Only if they want someone else on it: `node dist/admin.js invite "Name"` on the live app prints a one-time join
+link, good for 14 days (`--days 1-60`); that person opens it and gets their own page and laptop key.
+`node dist/admin.js people` lists everyone. People can't see each other's things. A page link works like a
+password: anyone holding it sees that person's page.

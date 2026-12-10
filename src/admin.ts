@@ -1,18 +1,30 @@
 /**
  * Admin, run on the server over SSH, so the app itself has no admin password or admin page:
- *   node dist/admin.js invite "Sam" [--days 14]   a one-time join link for Sam
+ *   node dist/admin.js key "Sam" [--new]          a laptop key for Sam, alone on stdout, to pipe into
+ *                                                 mc connect: the hub's own owner needs no invite
+ *   node dist/admin.js invite "Sam" [--days 14]   a one-time join link, to have someone else on this hub
  *   node dist/admin.js people                     everyone, with projects, last push and laptops
  * From the app's folder (~/apps/missioncontrol-<env>); it reads that env's .env.
  */
 import 'dotenv/config';
 import pg from 'pg';
-import { createInvite } from './store.js';
+import { createInvite, laptopKeyFor } from './store.js';
 
 async function main(): Promise<number> {
   const [cmd, ...args] = process.argv.slice(2);
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is not set: run this in the app folder on the server');
   const db = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
   try {
+    // The key alone goes to stdout, for `| mc connect <address>`, which saves it without showing it.
+    if (cmd === 'key') {
+      const allowNew = args.includes('--new');
+      const name = args.filter((a) => a !== '--new').join(' ').trim();
+      if (!name || name.length > 80) throw new Error('usage: node dist/admin.js key "Your name" [--new]');
+      const r = await laptopKeyFor(db, name, 'made on the server', allowNew);
+      console.log(r.key);
+      console.error(`${r.made ? `${r.person.name} is new on this hub. ` : ''}A laptop key for ${r.person.name}, shown this once: pipe it into mc connect.`);
+      return 0;
+    }
     if (cmd === 'invite') {
       const i = args.indexOf('--days');
       const days = i >= 0 ? Number(args.splice(i, 2)[1]) : 14;
@@ -36,7 +48,7 @@ async function main(): Promise<number> {
       if (!rows.length) console.log('Nobody yet.');
       return 0;
     }
-    console.error('usage: node dist/admin.js invite "Name" [--days 14] | people');
+    console.error('usage: node dist/admin.js key "Name" [--new] | invite "Name" [--days 14] | people');
     return 1;
   } finally {
     await db.end();

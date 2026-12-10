@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { createApi } from '../src/api.ts';
-import { createInvite, type Db } from '../src/store.ts';
+import { createInvite, laptopKeyFor, type Db } from '../src/store.ts';
 
 const NOW = 1_800_000_000;
 
@@ -229,4 +229,28 @@ test('live sessions: Done closes the person\'s own session, forgets its message,
   assert.deepEqual((await page()).map((x) => x.state), ['working']);
   await state(300, 'ended');
   assert.equal((await call('POST', '/api/page/live/s1/close', sam.page, {})).status, 409, 'an ended session is closed already');
+});
+
+test('whoever runs their own hub makes their laptop key on the server, with no invite', async () => {
+  const { db, call } = await setup();
+  const a = await laptopKeyFor(db, 'Sam', 'made on the server', false);
+  assert.equal(a.made, true);
+  assert.match(a.key, /^mcl_/);
+  assert.equal((await call('GET', '/api/hub/whoami', a.key)).data.name, 'Sam');
+  // Another laptop: the same person (case ignored), a key of its own, and the first still works.
+  const b = await laptopKeyFor(db, 'sam', 'made on the server', false);
+  assert.equal(b.made, false);
+  assert.equal(b.person.id, a.person.id);
+  assert.notEqual(b.key, a.key);
+  assert.equal((await call('GET', '/api/hub/whoami', a.key)).status, 200);
+  // Their page, from the link mc open asks for.
+  const link = await call('POST', '/api/hub/page-link', b.key, { label: 'laptop' });
+  const page = new URL(link.data.url).hash.replace(/^#v=/, '');
+  assert.equal((await call('GET', '/api/page', page)).data.name, 'Sam');
+  // A typo never makes a second person; --new does, and they see only their own things.
+  await assert.rejects(laptopKeyFor(db, 'Sma', 'made on the server', false), /nobody here is called Sma.*Nothing changed/);
+  const c = await laptopKeyFor(db, 'Alex', 'made on the server', true);
+  assert.equal(c.made, true);
+  assert.notEqual(c.person.id, a.person.id);
+  assert.equal((await call('GET', '/api/hub/whoami', c.key)).data.name, 'Alex');
 });

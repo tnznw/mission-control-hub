@@ -70,6 +70,28 @@ export async function createToken(db: Db, person: string, kind: TokenKind, label
   return { id: Number(rows[0].id), secret: t.secret, hint: t.hint };
 }
 
+/** A new laptop key for the person called `name` (case ignored), made on the server over SSH
+ *  (admin.ts `key`): how whoever runs their own hub connects a laptop, with no invite. Like
+ *  createInvite, it is for the server's own admin, so it looks across people. The person is made when
+ *  the hub has nobody yet; on a hub with people, a new name needs `allowNew`, so a typo never makes a
+ *  second person. The key is returned once; only its hash is kept. */
+export async function laptopKeyFor(db: Db, name: string, label: string, allowNew: boolean): Promise<{ key: string; person: Person; made: boolean }> {
+  const { rows } = await db.query(`SELECT id, name FROM people ORDER BY created_at`);
+  const same = rows.filter((r) => String(r.name).toLowerCase() === name.toLowerCase());
+  if (same.length > 1) throw new Error(`${same.length} people here are called ${name}; give each a key from their own page`);
+  let person: Person;
+  let made = false;
+  if (same.length) person = { id: same[0].id, name: same[0].name };
+  else {
+    if (rows.length && !allowNew) throw new Error(`nobody here is called ${name} (here: ${rows.map((r) => r.name).join(', ')}). Nothing changed. Add --new to make them.`);
+    person = { id: randomUUID(), name };
+    await db.query(`INSERT INTO people (id, name) VALUES ($1, $2)`, [person.id, person.name]);
+    made = true;
+  }
+  const t = await createToken(db, person.id, 'laptop', label);
+  return { key: t.secret, person, made };
+}
+
 export async function laptops(db: Db, person: string) {
   const { rows } = await db.query(
     `SELECT id, label, hint, extract(epoch FROM created_at)::bigint AS created, extract(epoch FROM last_used_at)::bigint AS used
